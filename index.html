@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>张氏族谱 - 云端同步版</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="//unpkg.com/leancloud-storage@4.12.0/dist/av-min.js"></script>
+    
+    <style>
+        :root {
+            --primary-color: #8b0000; /* 家族红 */
+            --bg-color: #f8f1e5;
+            --line-color: #d4b484;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background-color: var(--bg-color);
+            margin: 0;
+            padding: 0;
+            color: #333;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* 顶部导航栏 */
+        header {
+            background: var(--primary-color);
+            color: #fff;
+            padding: 15px;
+            text-align: center;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        header h1 {
+            margin: 0;
+            font-size: 18px;
+            font-weight: bold;
+        }
+
+        .action-btn {
+            background: rgba(255,255,255,0.2);
+            border: 1px solid rgba(255,255,255,0.4);
+            color: white;
+            padding: 5px 10px;
+            border-radius: 4px;
+            font-size: 12px;
+            cursor: pointer;
+        }
+
+        /* 树状结构容器 */
+        .tree-container {
+            padding: 20px 10px;
+            padding-bottom: 80px; 
+        }
+
+        ul {
+            list-style: none;
+            padding-left: 20px; 
+            position: relative;
+        }
+
+        /* 连接线逻辑 */
+        ul li {
+            position: relative;
+            padding-left: 10px;
+            margin-top: 10px;
+        }
+
+        /* 竖线 */
+        ul li::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: -10px;
+            bottom: 0;
+            width: 1px;
+            background: var(--line-color);
+        }
+
+        /* 最后一个子节点不需要完整的竖线 */
+        ul li:last-child::before {
+            height: 22px; 
+        }
+
+        /* 横线 */
+        ul li::after {
+            content: '';
+            position: absolute;
+            top: 22px;
+            left: -10px;
+            width: 15px;
+            height: 1px;
+            background: var(--line-color);
+        }
+
+        /* 根节点特殊处理 */
+        .root-ul {
+            padding-left: 0;
+        }
+        .root-ul > li::before, .root-ul > li::after {
+            display: none;
+        }
+        .root-ul > li {
+            padding-left: 0;
+        }
+
+        /* 成员卡片 */
+        .card {
+            background: #fff;
+            border-left: 4px solid var(--primary-color);
+            padding: 10px;
+            border-radius: 4px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            position: relative;
+            transition: all 0.2s;
+        }
+
+        .card:active {
+            background-color: #f0f0f0;
+        }
+
+        .info {
+            flex-grow: 1;
+        }
+
+        .name {
+            font-size: 16px;
+            font-weight: bold;
+            color: #333;
+        }
+
+        .spouse {
+            font-size: 12px;
+            color: #666;
+            margin-top: 2px;
+        }
+
+        .card-actions {
+            display: flex;
+            gap: 10px;
+        }
+
+        .btn-icon {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            border: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            cursor: pointer;
+        }
+
+        .btn-add {
+            background-color: #f0f0f0;
+            color: var(--primary-color);
+        }
+        
+        .btn-toggle {
+            background: transparent;
+            color: #999;
+            font-size: 12px;
+        }
+
+        /* 展开/收起状态 */
+        .collapsed ul {
+            display: none;
+        }
+        
+        /* 加载蒙版 */
+        .loading-mask {
+            position: fixed;
+            top:0; left:0; right:0; bottom:0;
+            background: rgba(255,255,255,0.8);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 999;
+            color: var(--primary-color);
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+<div id="app">
+    <header>
+        <h1>张氏族谱</h1>
+        <button class="action-btn" @click="syncData">☁️ 刷新/同步</button>
+    </header>
+
+    <div class="loading-mask" v-if="loading">
+        <div>{{ statusMsg }}</div>
+    </div>
+
+    <div class="tree-container">
+        <ul class="root-ul">
+            <tree-node :model="treeData" @add-child="addChild" @update-data="saveData"></tree-node>
+        </ul>
+    </div>
+</div>
+
+<template id="tree-node-template">
+    <li>
+        <div class="card" @click="toggle" :class="{ collapsed: !isOpen }">
+            <div class="info">
+                <div class="name">
+                    {{ model.name }}
+                    <span v-if="hasChildren" class="btn-toggle">
+                        {{ isOpen ? '▼' : '▶' }}
+                    </span>
+                </div>
+                <div class="spouse" v-if="model.spouse">配偶: {{ model.spouse }}</div>
+            </div>
+            <div class="card-actions">
+                <button class="btn-icon btn-add" @click.stop="$emit('add-child', model)">+</button>
+            </div>
+        </div>
+        
+        <ul v-if="hasChildren" v-show="isOpen">
+            <tree-node 
+                v-for="(child, index) in model.children" 
+                :key="index" 
+                :model="child"
+                @add-child="$emit('add-child', $event)"
+                @update-data="$emit('update-data')">
+            </tree-node>
+        </ul>
+    </li>
+</template>
+
+<script>
+    const { createApp, ref, computed } = Vue;
+
+    // --- 用户凭证配置 ---
+    const LC_APP_ID = "tH00cxM0CvWAFLZNPbJQJ5zc-gzGzoHsz"; 
+    const LC_APP_KEY = "yqW1oWHrRfWUOSaAoxhRoMYM";
+    // 自动根据AppID前8位生成国际版ServerURL，如果是国内版需手动修改
+    const LC_SERVER_URL = "https://th00cxm0.api.lncldglobal.com";
+
+    // 初始化 LeanCloud
+    try {
+        AV.init({
+            appId: LC_APP_ID,
+            appKey: LC_APP_KEY,
+            serverURL: LC_SERVER_URL
+        });
+        console.log("LeanCloud Initialized");
+    } catch(e) {
+        console.error("LeanCloud Init Error:", e);
+    }
+
+    const defaultData = {
+        name: "张氏始祖",
+        spouse: "",
+        children: []
+    };
+
+    const TreeNode = {
+        name: 'TreeNode',
+        template: '#tree-node-template',
+        props: { model: Object },
+        emits: ['add-child', 'update-data'],
+        setup(props) {
+            const isOpen = ref(true);
+            const hasChildren = computed(() => props.model.children && props.model.children.length > 0);
+            const toggle = () => {
+                if (hasChildren.value) isOpen.value = !isOpen.value;
+            };
+            return { isOpen, hasChildren, toggle };
+        }
+    };
+
+    createApp({
+        components: { TreeNode },
+        setup() {
+            const treeData = ref(defaultData);
+            const loading = ref(false);
+            const statusMsg = ref("加载中...");
+
+            // 读取数据
+            const loadData = async () => {
+                loading.value = true;
+                statusMsg.value = "正在从云端读取...";
+                try {
+                    const query = new AV.Query('FamilyTree');
+                    query.equalTo('treeName', 'ZhangFamily');
+                    const results = await query.find();
+                    if (results.length > 0) {
+                        treeData.value = results[0].get('data');
+                    } else {
+                        // 云端没有数据，不做覆盖，等待用户操作
+                        console.log("云端暂无数据");
+                    }
+                } catch (error) {
+                    console.error(error);
+                    alert("读取失败，请检查网络或配置。\n错误信息: " + error.message);
+                }
+                loading.value = false;
+            };
+
+            // 保存数据
+            const saveData = async () => {
+                loading.value = true;
+                statusMsg.value = "正在同步到云端...";
+                try {
+                    const query = new AV.Query('FamilyTree');
+                    query.equalTo('treeName', 'ZhangFamily');
+                    const results = await query.find();
+                    
+                    let todo;
+                    if (results.length > 0) {
+                        todo = results[0];
+                    } else {
+                        const FamilyTree = AV.Object.extend('FamilyTree');
+                        todo = new FamilyTree();
+                        todo.set('treeName', 'ZhangFamily');
+                    }
+                    
+                    // 将 Vue 代理对象转为纯 JSON
+                    const cleanData = JSON.parse(JSON.stringify(treeData.value));
+                    todo.set('data', cleanData);
+                    
+                    await todo.save();
+                    // alert("同步成功！"); // 体验更好一点，去掉弹窗，只让蒙版消失
+                } catch (error) {
+                    console.error(error);
+                    alert("保存失败: " + error.message);
+                }
+                loading.value = false;
+            };
+
+            const addChild = (parent) => {
+                const name = prompt("请输入后代姓名 (无需输入姓氏 '张'):");
+                if (!name) return;
+                
+                const fullName = name.startsWith('张') ? name : '张' + name;
+                const spouse = prompt("请输入配偶姓名 (可选):", "");
+                
+                if (!parent.children) parent.children = [];
+                parent.children.push({ name: fullName, spouse: spouse || '', children: [] });
+                
+                // 添加完成后自动保存
+                saveData();
+            };
+
+            const syncData = () => {
+                loadData();
+            };
+
+            // 页面加载时自动读取
+            loadData();
+
+            return { treeData, addChild, saveData, syncData, loading, statusMsg };
+        }
+    }).mount('#app');
+</script>
+
+</body>
+</html>
